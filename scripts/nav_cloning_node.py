@@ -5,6 +5,7 @@ from numpy import dtype
 import roslib
 roslib.load_manifest('nav_cloning')
 import rospy
+from with_direction.training_sync import TrainingSync
 import cv2
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge, CvBridgeError
@@ -34,6 +35,7 @@ class nav_cloning_node:
         self.action_num = 1
         self.dl = deep_learning(n_action = self.action_num)
         self.bridge = CvBridge()
+        self.training_sync = TrainingSync()
         self.image_sub = rospy.Subscriber("/camera/rgb/image_raw", Image, self.callback)
         self.image_left_sub = rospy.Subscriber("/camera_left/rgb/image_raw", Image, self.callback_left_camera)
         self.image_right_sub = rospy.Subscriber("/camera_right/rgb/image_raw", Image, self.callback_right_camera)
@@ -72,19 +74,25 @@ class nav_cloning_node:
 
     def callback(self, data):
         try:
-            self.cv_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_image = image
+            self.training_sync.add("center", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
     def callback_left_camera(self, data):
         try:
-            self.cv_left_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_left_image = image
+            self.training_sync.add("left", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
     def callback_right_camera(self, data):
         try:
-            self.cv_right_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_right_image = image
+            self.training_sync.add("right", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
@@ -111,6 +119,7 @@ class nav_cloning_node:
 
 
     def callback_vel(self, data):
+        self.training_sync.add("velocity", rospy.Time.now(), (data.linear.x, data.angular.z))
         self.vel = data
         self.action = self.vel.angular.z
 
@@ -129,26 +138,35 @@ class nav_cloning_node:
         return model_res
 
     def loop(self):
-        if self.cv_image.size != 640 * 480 * 3:
+        learning = self.learning
+        if learning:
+            sample = self.training_sync.take()
+            if sample is None:
+                rospy.logwarn_throttle(3, "Waiting for synchronized cameras and teacher velocity")
+                return
+            image, left_image, right_image, (_, teacher_angle), _ = sample
+        else:
+            image, left_image, right_image = self.cv_image, self.cv_left_image, self.cv_right_image
+        if image.size != 640 * 480 * 3:
             return
-        if self.cv_left_image.size != 640 * 480 * 3:
+        if left_image.size != 640 * 480 * 3:
             return
-        if self.cv_right_image.size != 640 * 480 * 3:
+        if right_image.size != 640 * 480 * 3:
             return
         if self.vel.linear.x != 0:
             self.is_started = True
         if self.is_started == False:
             return
-        img = resize(self.cv_image, (48, 64), mode='constant')
+        img = resize(image, (48, 64), mode='constant')
         
         # r, g, b = cv2.split(img)
         # img = np.asanyarray([r,g,b])
 
-        img_left = resize(self.cv_left_image, (48, 64), mode='constant')
+        img_left = resize(left_image, (48, 64), mode='constant')
         #r, g, b = cv2.split(img_left)
         #img_left = np.asanyarray([r,g,b])
 
-        img_right = resize(self.cv_right_image, (48, 64), mode='constant')
+        img_right = resize(right_image, (48, 64), mode='constant')
         #r, g, b = cv2.split(img_right)
         #img_right = np.asanyarray([r,g,b])
         ros_time = str(rospy.Time.now())
@@ -163,7 +181,9 @@ class nav_cloning_node:
             sys.exit()
 
         if self.learning:
-            target_action = self.action
+            if not learning:
+                return
+            target_action = teacher_angle
             distance = self.min_distance
 
             if self.mode == "manual":

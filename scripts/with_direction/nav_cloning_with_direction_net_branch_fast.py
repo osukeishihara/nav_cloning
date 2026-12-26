@@ -1,32 +1,31 @@
-from asyncore import write
-from itertools import count
-from platform import release
-from pyexpat import features, model
-import numpy as np
-import matplotlib as plt
 import os
 import time
-from os.path import expanduser
 
-
+import cv2
+import numpy as np
 import torch
-import torchvision
 import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset, Dataset, random_split
-from torchvision import transforms
-from torchvision.datasets import ImageFolder
 import torch.optim as optim
-import torchvision.datasets as datasets
-import torchvision.transforms as transforms
-from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
-from collections import Counter
-from yaml import load
 
-# HYPER PARAM
+
 BATCH_SIZE = 8
 BRANCH = 3
 PADDING_DATA = 7
+# weight_mode が True のときの重み付け（初期値は False：従来どおり左右を PADDING_DATA 倍に複製）
+#   重み w = min(1 + WEIGHT_K * |目標の角速度|, WEIGHT_MAX)
+#   |ω| = 0 で 1、|ω| = 0.4（出力の上限）で 7（= 従来の複製数と同じ）
+WEIGHT_K = 15.0
+WEIGHT_MAX = 7.0
+
+
+def prepare_image(image):
+    frame = image.astype(np.float32) / 255.0
+    if image.shape[:2] == (480, 640):
+        # Match the original 10x downsampling grid and anti-aliasing sigma.
+        frame = cv2.GaussianBlur(frame, (37, 37), 4.5, borderType=cv2.BORDER_CONSTANT)
+        frame = cv2.resize(frame, (64, 48), interpolation=cv2.INTER_LINEAR)
+    return frame
+
 
 class Net(nn.Module):
     def __init__(self, n_channel, n_out):
@@ -80,250 +79,116 @@ class Net(nn.Module):
             )for i in range(BRANCH)
         ])
         
-    # forward layer
-    def forward(self, x, c):
-        img_out = self.cnn_layer(x) 
-        fc_out = self.fc_layer(img_out)  
-        batch_size = x.size(0)
-        # print(batch_size)
-        output_str = torch.zeros(batch_size, 1, device=fc_out.device)
-        output_left = torch.zeros(batch_size, 1, device=fc_out.device)
-        output_right = torch.zeros(batch_size, 1, device=fc_out.device)
+    def features(self, image):
+        return self.fc_layer(self.cnn_layer(image))
 
-        for i in range(batch_size):
-            if c[i].argmax().item() == 0:
-                fc_str = fc_out[i].unsqueeze(0)
-                output_str[i] = self.branch[0](fc_str)
-            elif c[i].argmax().item() == 1:
-                fc_left = fc_out[i].unsqueeze(0)
-                output_left[i] = self.branch[1](fc_left)
-            elif c[i].argmax().item() == 2:
-                fc_right = fc_out[i].unsqueeze(0)
-                output_right[i] = self.branch[2](fc_right)
+    def forward(self, image, direction):
+        features = self.features(image)
+        # Read the batch routing decisions together. Skip inactive heads so
+        # Adam does not update their weights or optimizer state.
+        commands = direction.argmax(dim=1).tolist()
+        outputs = []
+        for head, branch in enumerate(self.branch):
+            rows = [row for row, command in enumerate(commands) if command == head]
+            output = features.new_zeros((features.size(0), 1))
+            if rows:
+                indices = torch.tensor(rows, device=features.device)
+                output.index_copy_(0, indices, branch(features.index_select(0, indices)))
+            outputs.append(output)
+        return torch.stack(outputs)
 
-        output = torch.stack([output_str, output_left, output_right])
-        # print(output)    
-        return output
 
 class deep_learning:
-    def __init__(self, n_channel=3, n_action=1):
-        # tensor device choiece
-        self.device = torch.device(
-            'cuda:0' if torch.cuda.is_available() else 'cpu')
+    def __init__(self, n_channel=3, n_action=1, weight_mode=False):
+        self.weight_mode = weight_mode
+        self.device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
         torch.manual_seed(0)
-        self.net = Net(n_channel, n_action)
-        self.net.to(self.device)
+        self.net = Net(n_channel, n_action).to(self.device)
         print(self.device)
-        self.optimizer = optim.Adam(
-            self.net.parameters(), eps=1e-2, weight_decay=5e-4)
-        self.totensor = transforms.ToTensor()
-        self.transform_color = transforms.ColorJitter(
-            brightness=0.5, contrast=0.5, saturation=0.5)
-        self.n_action = n_action
-        self.count = 0
-        self.count_on = 0
-        self.accuracy = 0
-        self.loss_all =0.0
-        self.max_freq = 0
-        self.results_train = {}
-        self.results_train['loss'], self.results_train['accuracy'] = [], []
-        self.loss_list = []
-        self.acc_list = []
-        self.dir_list = []
-        self.datas = []
-        self.target_angles = []
-        self.criterion = nn.MSELoss()
-        self.transform = transforms.Compose([transforms.ToTensor()])
+        self.optimizer = optim.Adam(self.net.parameters(), eps=1e-2, weight_decay=5e-4)
+        self._buffers = ()
+        self._size = 0
         self.first_flag = True
-        self.direction_counter = Counter()
+        self.loss_all = 0.0
+        self.accuracy = 0
         torch.backends.cudnn.benchmark = False
-        # self.writer = SummaryWriter(log_dir='/home/takumi/catkin_ws/src/nav_cloning/runs')
 
     def load_dataset(self, image_path, dir_path, vel_path):
-        self.x_cat = torch.load(image_path)
-        self.c_cat = torch.load(dir_path)
-        self.t_cat = torch.load(vel_path)
-        print("load_image:", self.x_cat.shape)
-        print("load_dir:", self.c_cat.shape)
-        print("load_vel:", self.t_cat.shape)
-        dataset = TensorDataset(self.x_cat, self.c_cat, self.t_cat)
-        self.first_flag = False
+        self._buffers = tuple(
+            torch.load(path, map_location=self.device, weights_only=True)
+            for path in (image_path, dir_path, vel_path)
+        )
+        self._size = len(self._buffers[0])
+        self.first_flag = self._size == 0
 
     def call_dataset(self):
         if self.first_flag:
             return
-        dataset = TensorDataset(self.x_cat, self.c_cat, self.t_cat)
-        return self.x_cat, self.c_cat, self.t_cat
-        
-    def make_dataset(self,img, dir_cmd, target_angle):        
-        if self.first_flag:
-            self.x_cat = torch.tensor(
-                img, dtype=torch.float32, device=self.device).unsqueeze(0)
-            self.x_cat = self.x_cat.permute(0, 3, 1, 2)
-            self.c_cat = torch.tensor(
-                dir_cmd, dtype=torch.float32, device=self.device).unsqueeze(0)
-            self.t_cat = torch.tensor(
-                [target_angle], dtype=torch.float32, device=self.device).unsqueeze(0)
-            self.direction_counter[tuple(dir_cmd)] += 1
-            self.first_flag = False
+        # Save only populated rows, without serializing unused capacity.
+        return tuple(buffer[:self._size].clone() for buffer in self._buffers)
 
-        # <To tensor img(x),cmd(c),angle(t)>
-        x = torch.tensor(img, dtype=torch.float32,
-                         device=self.device).unsqueeze(0)
+    def _append_sample(self, image, direction, target):
+        sample = (
+            torch.as_tensor(image, dtype=torch.float32, device=self.device).permute(2, 0, 1),
+            torch.as_tensor(direction, dtype=torch.float32, device=self.device),
+            torch.tensor([target], dtype=torch.float32, device=self.device),
+        )
+        # weight_mode のときは複製せず 1 個だけ追加し、重みは損失で掛ける
+        repeat = PADDING_DATA if (not self.weight_mode and tuple(direction) in ((0, 1, 0), (0, 0, 1))) else 1
+        # Preserve the original extra copy of the first sample.
+        repeat += int(self.first_flag)
+        end = self._size + repeat
+        capacity = len(self._buffers[0]) if self._buffers else 0
+        if end > capacity:
+            capacity = max(32, capacity * 2, end)
+            buffers = tuple(item.new_empty((capacity, *item.shape)) for item in sample)
+            for new, old in zip(buffers, self._buffers):
+                new[:self._size].copy_(old[:self._size])
+            self._buffers = buffers
+        for buffer, item in zip(self._buffers, sample):
+            buffer[self._size:end].copy_(item)
+        self._size = end
+        self.first_flag = False
 
-        # <(Batch,H,W,Channel) -> (Batch ,Channel, H,W)>
-        x = x.permute(0, 3, 1, 2)
-        c = torch.tensor(dir_cmd, dtype=torch.float32,
-                         device=self.device).unsqueeze(0)
-        t = torch.tensor([target_angle], dtype=torch.float32,
-                         device=self.device).unsqueeze(0)
-        
-        self.max_freq = max(self.max_freq, self.direction_counter[tuple(dir_cmd)])
-        current_freq = self.direction_counter[tuple(dir_cmd)]
-
-        # if current_freq > 0:
-        #     factor = ((self.max_freq + current_freq - 1) // current_freq)**2
-        # else:
-        #     factor = 1
-
-        # if factor > 9:
-        #     factor = 9
-
-        # for i in range(factor):
-        #     self.x_cat = torch.cat([self.x_cat, x], dim=0)
-        #     self.c_cat = torch.cat([self.c_cat, c], dim=0)
-        #     self.t_cat = torch.cat([self.t_cat, t], dim=0)
-        
-        # self.direction_counter[tuple(dir_cmd)] += factor
-        
-        if dir_cmd == (0, 1, 0) or dir_cmd == (0, 0, 1):  
-            for i in range(PADDING_DATA):
-                self.x_cat = torch.cat([self.x_cat, x], dim=0)
-                self.c_cat = torch.cat([self.c_cat, c], dim=0)
-                self.t_cat = torch.cat([self.t_cat, t], dim=0)
-            print("Padding Data")
-            self.direction_counter[tuple(dir_cmd)] += 7
+    def _train_batch(self, generator):
+        # Match the old shuffled DataLoader's generator advance per iterator.
+        torch.empty((), dtype=torch.int64).random_(generator=generator)
+        indices = torch.randperm(self._size, generator=generator)[:BATCH_SIZE].to(self.device)
+        image, direction, target = (buffer.index_select(0, indices) for buffer in self._buffers)
+        self.optimizer.zero_grad()
+        outputs = self.net(image, direction)
+        commands = direction.argmax(dim=1).view(1, -1, 1)
+        prediction = outputs.gather(0, commands).squeeze(0)
+        if self.weight_mode:
+            weight = (1.0 + WEIGHT_K * target.abs()).clamp(max=WEIGHT_MAX)
+            loss = (weight * (prediction - target).square()).sum() / BATCH_SIZE
         else:
-            self.x_cat = torch.cat([self.x_cat, x], dim=0)
-            self.c_cat = torch.cat([self.c_cat, c], dim=0)
-            self.t_cat = torch.cat([self.t_cat, t], dim=0)
-            self.direction_counter[tuple(dir_cmd)] += 1
+            loss = (prediction - target).square().sum() / BATCH_SIZE
+        loss.backward()
+        self.optimizer.step()
+        return loss
 
-        # <make dataset>
-        dataset = TensorDataset(self.x_cat, self.c_cat, self.t_cat)
-        # <dataloader>
-        train_dataset = DataLoader(dataset, batch_size=BATCH_SIZE, generator=torch.Generator(
-            'cpu').manual_seed(0), shuffle=True)
-
-        print("dataset_num:", len(dataset))
-        return dataset, len(dataset), train_dataset
-
-    def loss_branch(self, dir_cmd, target, output):
-        #mask command branch [straight, left, straight]
-        command_mask = []
-        # command = dir_cmd.index(max(dir_cmd))
-        command = torch.argmax(dir_cmd,dim=1)
-        command_mask.append((command == 0).clone().detach().to(torch.float32).to(self.device))
-        command_mask.append((command == 1).clone().detach().to(torch.float32).to(self.device))
-        command_mask.append((command == 2).clone().detach().to(torch.float32).to(self.device))
-        # print("command_mask:", command_mask)
-        # print("command:", command)
-        # print("output:", output)
-        # print("target:", target)
-        loss_branch = []
-        loss_function = 0
-        for i in range(BRANCH):
-            loss = (output[i] - target) ** 2 * command_mask[i].unsqueeze(1)
-            # print("loss:", loss)
-            loss_branch.append(loss)
-            # print("loss_branch:", loss_branch[i])
-            loss_function += loss_branch[i]
-            # print("loss_function:", loss_function)
-        #MSE
-        return torch.sum(loss_function)/BATCH_SIZE
+    def learn_sample(self, image, direction, target):
+        self._append_sample(image, direction, target)
+        return self.trains(1)
 
     def trains(self, iteration):
-        if self.first_flag:
+        if self.first_flag or iteration < 1:
             return
-        #self.device = torch.device('cuda')
-        # print("on_training:",self.on_count)
         self.net.train()
-        dataset = TensorDataset(self.x_cat, self.c_cat, self.t_cat)
-        train_dataset = DataLoader(dataset, batch_size=BATCH_SIZE, generator=torch.Generator(
-            'cpu').manual_seed(0), shuffle=True)
-        for i in range(iteration):
-            for x_train, c_train, t_train in train_dataset:
-                x_train.to(self.device, non_blocking=True)
-                c_train.to(self.device, non_blocking=True)
-                t_train.to(self.device, non_blocking=True)
-                break
-            
-            self.optimizer.zero_grad()
-            y_train = self.net(x_train, c_train)
-            # y_train = y_train[torch.argmax(c_train)]
-            loss = self.loss_branch(c_train, t_train, y_train)
-            # loss = self.criterion(y_train, t_train)
-            loss.backward()
-            self.loss_all = loss.item()
-            self.optimizer.step()
-            # self.writer.add_scalar("on_loss", loss_on, self.on_count)
-            # self.on_count +=1
+        generator = torch.Generator(device='cpu').manual_seed(0)
+        for _ in range(iteration):
+            loss = self._train_batch(generator)
+        self.loss_all = loss.item()
         return self.loss_all
 
-    def act_and_trains(self, img, dir_cmd, train_dataset):
-        # <Training mode>
-        self.net.train()
-
-        # <split dataset and to device>
-        for x_train, c_train, t_train in train_dataset:
-            x_train.to(self.device, non_blocking=True)
-            c_train.to(self.device, non_blocking=True)
-            t_train.to(self.device, non_blocking=True)
-            break
-
-        # デバッグ用
-        # print(f"c_train: {c_train}")
-        # <use data augmentation>
-        # x_train = self.transform_color(x_train)
-            
-        # <learning>
-        self.optimizer.zero_grad()
-        y_train = self.net(x_train, c_train)
-        # y_train = y_train[torch.argmax(c_train)]
-        # print("y_train=",y_train.shape,"t_train",t_train.shape)
-        loss = self.loss_branch(c_train, t_train, y_train)
-        # loss = self.criterion(y_train, t_train)
-        loss.backward()
-        self.loss_all = loss.item() 
-        self.optimizer.step()
-        # <test>
+    @torch.inference_mode()
+    def act(self, image, direction):
         self.net.eval()
-        x_act = torch.tensor(
-            img, dtype=torch.float32, device=self.device).unsqueeze(0)
-        x_act= x_act.permute(0, 3, 1, 2)
-        c_act = torch.tensor(dir_cmd, dtype=torch.float32,
-                              device=self.device).unsqueeze(0)
-        action_value_training = self.net(x_act, c_act)
-        action_value_training = action_value_training[torch.argmax(c_act)]
-
-        return action_value_training.item(), self.loss_all
-
-    def act(self, img, dir_cmd):
-        self.net.eval()
-        # <make img(x_test_ten),cmd(c_test)>
-        x_test_ten = torch.tensor(
-            img, dtype=torch.float32, device=self.device).unsqueeze(0)
-        x_test_ten = x_test_ten.permute(0, 3, 1, 2)
-        c_test = torch.tensor(dir_cmd, dtype=torch.float32,
-                              device=self.device).unsqueeze(0)
-        # <test phase>
-        action_value_test = self.net(x_test_ten, c_test)
-        action_value_test = action_value_test[torch.argmax(c_test)]
-
-        for direction, count in self.direction_counter.items():
-            print(f"Direction {direction}: {count}")
-
-        return action_value_test.item()
+        command = max(range(len(direction)), key=direction.__getitem__)
+        image = torch.as_tensor(image, dtype=torch.float32, device=self.device)
+        features = self.net.features(image.permute(2, 0, 1).unsqueeze(0))
+        return self.net.branch[command](features).item()
 
     def result(self):
         accuracy = self.accuracy
@@ -349,7 +214,7 @@ class deep_learning:
     def load(self, load_path):
         # <model load>
         # self.net.load_state_dict(torch.load(load_path))
-        checkpoint = torch.load(load_path)
+        checkpoint = torch.load(load_path, map_location=self.device, weights_only=True)
         self.net.load_state_dict(checkpoint['model_state_dict'])
         self.optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         self.loss_all = checkpoint['loss']

@@ -1,0 +1,7 @@
+<launch>
+  <!-- 旧: .../branch/6/20261221_20:21:57/model.pt -->
+  <arg name="model" default="$(find nav_cloning)/data/model_with_dir_selected_training/cit3f/branch/6/20261225_18:40:47/model.pt"/>
+  <node pkg="nav_cloning" type="nav_cloning_with_direction_intersection_node_branch_fast.py" name="nav_cloning_node" output="screen">
+    <param name="test_model" value="$(arg model)"/>
+  </node>
+</launch>

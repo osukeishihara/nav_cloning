@@ -5,10 +5,12 @@ from numpy import dtype
 import roslib
 roslib.load_manifest('nav_cloning')
 import rospy
+from training_sync import TrainingSync
 import cv2
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge, CvBridgeError
 from nav_cloning_with_direction_net_fast import *
+from skimage import img_as_float
 from skimage.transform import resize
 from geometry_msgs.msg import Twist
 from geometry_msgs.msg import PoseArray
@@ -35,6 +37,7 @@ class nav_cloning_node:
         self.action_num = 1
         self.dl = deep_learning(n_action = self.action_num)
         self.bridge = CvBridge()
+        self.training_sync = TrainingSync()
         self.image_sub = rospy.Subscriber("/camera_center/image_raw", Image, self.callback)
         self.image_left_sub = rospy.Subscriber("/camera_left/image_raw", Image, self.callback_left_camera)
         self.image_right_sub = rospy.Subscriber("/camera_right/image_raw", Image, self.callback_right_camera)
@@ -52,9 +55,9 @@ class nav_cloning_node:
         self.episode = 0
         self.vel = Twist()
         self.path_pose = PoseArray()
-        self.cv_image = np.zeros((480,640,3), np.uint8)
-        self.cv_left_image = np.zeros((480,640,3), np.uint8)
-        self.cv_right_image = np.zeros((480,640,3), np.uint8)
+        self.cv_image = np.empty(0, dtype=np.uint8)
+        self.cv_left_image = np.empty(0, dtype=np.uint8)
+        self.cv_right_image = np.empty(0, dtype=np.uint8)
         self.learning = True
         self.select_dl = False
         self.loop_count_flag = False
@@ -89,19 +92,25 @@ class nav_cloning_node:
 
     def callback(self, data):
         try:
-            self.cv_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_image = image
+            self.training_sync.add("center", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
     def callback_left_camera(self, data):
         try:
-            self.cv_left_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_left_image = image
+            self.training_sync.add("left", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
     def callback_right_camera(self, data):
         try:
-            self.cv_right_image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            image = self.bridge.imgmsg_to_cv2(data, "bgr8")
+            self.cv_right_image = image
+            self.training_sync.add("right", data.header.stamp, image)
         except CvBridgeError as e:
             print(e)
 
@@ -133,6 +142,7 @@ class nav_cloning_node:
         # self.cmd_dir_data = (0, 0, 1)
 
     def callback_vel(self, data):
+        self.training_sync.add("velocity", rospy.Time.now(), (data.linear.x, data.angular.z))
         self.vel = data
         self.action = self.vel.angular.z
 
@@ -158,26 +168,38 @@ class nav_cloning_node:
         return model_res
     
     def loop(self):
-        if self.cv_image.size != 640 * 480 * 3:
+        learning = self.learning
+        if learning:
+            sample = self.training_sync.take()
+            if sample is None:
+                rospy.logwarn_throttle(3, "Waiting for synchronized cameras and teacher velocity")
+                return
+            image, left_image, right_image, (_, teacher_angle), _ = sample
+        else:
+            image, left_image, right_image = self.cv_image, self.cv_left_image, self.cv_right_image
+        if image.shape not in ((48, 64, 3), (480, 640, 3)):
             return
-        if self.cv_left_image.size != 640 * 480 * 3:
+        if left_image.shape not in ((48, 64, 3), (480, 640, 3)):
             return
-        if self.cv_right_image.size != 640 * 480 * 3:
+        if right_image.shape not in ((48, 64, 3), (480, 640, 3)):
             return
         if self.vel.linear.x != 0:
             self.is_started = True
         if self.is_started == False:
             return
-        img = resize(self.cv_image, (48, 64), mode='constant')
+        img = (img_as_float(image) if image.shape[:2] == (48, 64)
+               else resize(image, (48, 64), mode='constant'))
         
         # r, g, b = cv2.split(img)
         # img = np.asanyarray([r,g,b])
 
-        img_left = resize(self.cv_left_image, (48, 64), mode='constant')
+        img_left = (img_as_float(left_image) if left_image.shape[:2] == (48, 64)
+               else resize(left_image, (48, 64), mode='constant'))
         #r, g, b = cv2.split(img_left)
         #img_left = np.asanyarray([r,g,b])
 
-        img_right = resize(self.cv_right_image, (48, 64), mode='constant')
+        img_right = (img_as_float(right_image) if right_image.shape[:2] == (48, 64)
+               else resize(right_image, (48, 64), mode='constant'))
         #r, g, b = cv2.split(img_right)
         #img_right = np.asanyarray([r,g,b])
         # cmd_dir = np.asanyarray(self.cmd_dir_data)
@@ -203,7 +225,9 @@ class nav_cloning_node:
         #     sys.exit()
 
         if self.learning:
-            target_action = self.action
+            if not learning:
+                return
+            target_action = teacher_angle
             distance = self.min_distance
 
             if self.mode == "selected_training":
@@ -211,7 +235,7 @@ class nav_cloning_node:
                 angle_error = abs(action - target_action)
                 loss = 0
 
-                if angle_error > 0.05 and abs(self.action) <= 0.7:
+                if angle_error > 0.05 and abs(teacher_angle) <= 0.7:
                     dataset, dataset_num, train_dataset = self.dl.make_dataset(img, self.cmd_dir_data, target_action)
                     action, loss = self.dl.act_and_trains(img, self.cmd_dir_data, train_dataset)
                     # dataset, dataset_num, train_dataset = self.dl.make_dataset(img_left, self.cmd_dir_data, target_action - 0.2)

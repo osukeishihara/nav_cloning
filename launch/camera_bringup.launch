@@ -1,6 +1,6 @@
 <launch>
     <node pkg="usb_cam" name="camera_center" type="usb_cam_node" output="screen">
-      <param name="video_device" type="string" value="/dev/video4"/>
+      <param name="video_device" type="string" value="/dev/video2"/>
       <param name="width" type="int" value="640"/>
       <param name="height" type="int" value="480"/>
       <param name="framerate" value="30"/>
@@ -13,7 +13,7 @@
     </node>
 
     <node pkg="usb_cam" name="camera_left" type="usb_cam_node" output="screen">
-      <param name="video_device" type="string" value="/dev/video8"/>
+      <param name="video_device" type="string" value="/dev/video4"/>
       <param name="width" type="int" value="640"/>
       <param name="height" type="int" value="480"/>
       <param name="framerate" value="30"/>
@@ -26,7 +26,7 @@
     </node>
 
     <node pkg="usb_cam" name="camera_right" type="usb_cam_node" output="screen">
-      <param name="video_device" type="string" value="/dev/video6"/>
+      <param name="video_device" type="string" value="/dev/video0"/>
       <param name="width" type="int" value="640"/>
       <param name="height" type="int" value="480"/>
       <param name="framerate" value="30"/>

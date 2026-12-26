@@ -2,6 +2,10 @@
 フレームワークをpytorchに移行(開発中)
 
 
+## オンライン学習の時刻同期
+
+中央・左・右の画像の `header.stamp` と、教師速度（`/cmd_vel` または `/nav_vel`）を受信したROS時刻を照合します。教師速度の `Twist` には送信時刻が含まれないため、通信遅延は同期精度に影響します。4つの時刻の最大差が既定の50 ms未満のとき、同じ組の画像と角速度を学習に使います。許容幅は `nav_cloning.launch` と `nav_cloning_sim.launch` の引数 `training_sync_slop` で秒単位で設定できます。
+
 ## Running simulation
 
 ### 一括して起動

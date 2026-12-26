@@ -1,0 +1,2 @@
+step,mode,loss,angle_error(rad),distance(m),x(m),y(m),the(rad),direction
+1,training,0.0010230430634692311,0.03198501467704773,inf,-7.074464376619262,7.705077363124959,3.0231654277877555,"(0, 1, 0)"

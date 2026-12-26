@@ -1,5 +1,8 @@
 <?xml version="1.0"?>
 <launch>
     <arg name="script" default="nav_cloning_node.py"/>
-    <node pkg="nav_cloning" type="$(arg script)" name="nav_cloning_node" output="screen"/>
+    <arg name="training_sync_slop" default="0.05"/>
+    <node pkg="nav_cloning" type="$(arg script)" name="nav_cloning_node" output="screen">
+        <param name="training_sync_slop" type="double" value="$(arg training_sync_slop)"/>
+    </node>
 </launch>

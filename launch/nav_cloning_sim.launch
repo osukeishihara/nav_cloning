@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <launch>
   <arg name="script" default="nav_cloning_node.py"/>
+  <arg name="training_sync_slop" default="0.05"/>
   <arg name="mode" default="use_dl_output"/>
   <arg name="world_name" default="willow_garage.world"/>
   <arg name="map_file" default="willowgarage.yaml"/>
@@ -38,7 +39,7 @@
   </group>
 
   <node pkg="timed_roslaunch" type="timed_roslaunch.sh"
-        args="5 nav_cloning nav_cloning.launch script:=$(arg script)"
+        args="5 nav_cloning nav_cloning.launch script:=$(arg script) training_sync_slop:=$(arg training_sync_slop)"
         name="timed_roslaunch" output="screen" >
   </node>
 

@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 from __future__ import print_function
 
-from numpy import dtype
+import numpy as np
 import roslib
 roslib.load_manifest('nav_cloning')
 import rospy
 import cv2
 from sensor_msgs.msg import Image
 from cv_bridge import CvBridge, CvBridgeError
-from nav_cloning_with_direction_net_branch_fast import *
-# from nav_cloning_with_direction_net_off import *
-from skimage.transform import resize
+from nav_cloning_with_direction_net_branch_fast import deep_learning, prepare_image
 from geometry_msgs.msg import Twist
 from geometry_msgs.msg import PoseArray
 from std_msgs.msg import Int8
@@ -38,15 +36,20 @@ class nav_cloning_node:
         self.dl = deep_learning(n_action = self.action_num)
         self.bridge = CvBridge()
         self.image_sub = rospy.Subscriber("/camera_center/image_raw", Image, self.callback)
-        self.nav_pub = rospy.Publisher('/cmd_vel', Twist, queue_size=10)
-        # self.nav_pub = rospy.Publisher('/icart_mini/cmd_vel', Twist, queue_size=10)
+        # self.nav_pub = rospy.Publisher('/cmd_vel', Twist, queue_size=10)
+        self.nav_pub = rospy.Publisher('/icart_mini/cmd_vel', Twist, queue_size=10)
         self.cmd_dir_sub = rospy.Subscriber("/cmd_dir_intersection", cmd_dir_intersection, self.callback_cmd,queue_size=1)
         self.action = 0.0
         self.episode = 0
         self.vel = Twist()
-        self.cv_image = np.zeros((480,640,3), np.uint8)
+        self.cv_image = np.empty(0, dtype=np.uint8)
         self.learning = False
-        self.load_path = roslib.packages.get_pkg_dir('nav_cloning') + '/data/model_with_dir_'+str(self.mode)+'/cit3f/branch/off1/model.pt'
+        # self.load_path = roslib.packages.get_pkg_dir('nav_cloning') + '/data/model_with_dir_'+str(self.mode)+'/cit3f/branch/on+off/model.pt'
+        # self.load_path = roslib.packages.get_pkg_dir('nav_cloning') + '/data/model_with_dir_'+str(self.mode)+'/cit3f/branch/5/off20/model.pt'
+        self.load_path = os.path.join(
+            roslib.packages.get_pkg_dir('nav_cloning'),
+            'data/model_with_dir_selected_training/cit3f/branch/6/20261223_20:18:05/model.pt',
+        )
 
         self.cmd_dir_data = (0, 0, 0)
 
@@ -61,10 +64,9 @@ class nav_cloning_node:
     
     def loop(self):
         # print('\033[32m'+'test_mode'+'\033[0m')
-        if self.cv_image.size != 640 * 480 * 3:
+        image = self.cv_image
+        if image.shape not in ((48, 64, 3), (480, 640, 3)):
             return
-        img = resize(self.cv_image, (48, 64), mode='constant')
-        ros_time = str(rospy.Time.now())
 
         if self.episode == 0:
             self.learning = False
@@ -80,7 +82,7 @@ class nav_cloning_node:
             target_action = 0.0
         else:
             print('\033[32m'+'move'+'\033[0m')
-            target_action = self.dl.act(img, self.cmd_dir_data)
+            target_action = self.dl.act(prepare_image(image), self.cmd_dir_data)
             self.vel.linear.x = 0.2
             self.vel.angular.z = target_action
             # if abs(target_action) >1.82:

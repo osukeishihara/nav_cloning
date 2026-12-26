@@ -1,0 +1,21 @@
+waypoints:
+    - point:
+        x: 12.9456
+        y: -0.656215
+        z: -9.46331e-07
+        function: run_right_3_way_center
+    - point:
+        x: 1.41635
+        y: -0.311299
+        z: -5.7147e-06
+        function: run
+    - point:
+        x: -0.335178
+        y: 2.12071
+        z: -6.66837e-06
+        function: run_right_3_way_center
+    - point:
+        x: -0.465544
+        y: 5.07755
+        z: -6.66837e-06
+        function: run

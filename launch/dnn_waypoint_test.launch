@@ -1,0 +1,12 @@
+<launch>
+  <arg name="waypoints_file" default="$(find nav_cloning)/waypoint/cit3f/route_a-f.yaml"/>
+  <arg name="dist_err" default="0.8"/>
+  <!-- Keep manual direction publishers and move_base velocities off the DNN control path. -->
+  <remap from="/cmd_dir_intersection" to="/dnn_waypoint/cmd_dir_intersection"/>
+  <include file="$(find orne_navigation_executor)/launch/play_waypoints_nav_common.launch">
+    <arg name="waypoints_file" value="$(arg waypoints_file)"/>
+    <arg name="dist_err" value="$(arg dist_err)"/>
+    <arg name="cmd_vel" value="/dnn_waypoint/unused_cmd_vel"/>
+  </include>
+  <include file="$(find nav_cloning)/launch/dnn_test.launch"/>
+</launch>

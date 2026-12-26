@@ -1,0 +1,11 @@
+# ---- 大容量データ (git管理しない) ----
+# 学習データセット (image.pt が1ファイル約1GB、合計52GB)
+data/dataset_*/
+
+# Python キャッシュ等
+__pycache__/
+*.pyc
+
+# ---- 小さいものは管理する ----
+# 地図(maps/*.pgm 約16MB)、ウェイポイント、スクリプト、launch、
+# data/result_* の csv、data/pictures の png は管理対象のまま

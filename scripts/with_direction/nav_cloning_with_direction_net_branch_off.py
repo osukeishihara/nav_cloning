@@ -18,14 +18,14 @@ from torchvision.datasets import ImageFolder
 from torchvision.utils import make_grid
 import torch.optim as optim
 import torchvision.datasets as datasets
-import torchvision.transforms.v2 as transforms
+import torchvision.transforms as transforms
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from yaml import load
 
 # HYPER PARAM
-BATCH_SIZE = 64
-EPOCH = 30
+BATCH_SIZE = 8
+EPOCH = 20
 BRANCH = 3
 
 class Net(nn.Module):
@@ -116,13 +116,13 @@ class deep_learning:
         self.optimizer = optim.Adam(
             self.net.parameters(), eps=1e-2, weight_decay=5e-4)
         self.totensor = transforms.ToTensor()
-        self.noise = transforms.GaussianNoise(mean=0.0, sigma=0.05, clip=True)
-        self.blur = transforms.GaussianBlur(kernel_size=(3, 3), sigma=0.05)
-        self.transform_color = transforms.ColorJitter(
-            brightness=0.25, contrast=0.25, saturation=0.25)
-        self.random_erasing = transforms.RandomErasing(
-            p=0.25, scale=(0.02, 0.09), ratio=(0.3, 3.3), value= False
-        )
+        # self.noise = transforms.GaussianNoise(mean=0.0, sigma=0.05, clip=True)
+        # self.blur = transforms.GaussianBlur(kernel_size=(3, 3), sigma=0.05)
+        # self.transform_color = transforms.ColorJitter(
+        #     brightness=0.25, contrast=0.25, saturation=0.25)
+        # self.random_erasing = transforms.RandomErasing(
+        #     p=0.25, scale=(0.02, 0.09), ratio=(0.3, 3.3), value= False
+        # )
         self.n_action = n_action
         self.count = 0
         self.count_on = 0
@@ -139,7 +139,8 @@ class deep_learning:
         self.transform = transforms.Compose([transforms.ToTensor()])
         self.first_flag = True
         torch.backends.cudnn.benchmark = False
-        self.writer = SummaryWriter(log_dir='/home/takumi/catkin_ws/src/nav_cloning/runs')
+        # self.writer = SummaryWriter(log_dir='/home/takumi/catkin_ws/src/nav_cloning/runs')
+        self.writer = SummaryWriter(log_dir='/home/orne_beta/ishiguro_ws/src/nav_cloning/runs')
 
     def loss_branch(self, dir_cmd, target, output):
         #mask command branch [straight, left, straight]
@@ -173,16 +174,16 @@ class deep_learning:
         print("load_dir:", c_tensor.shape)
         print("load_vel:", t_tensor.shape)
    
-        low_indices = (t_tensor < 0.1).nonzero(as_tuple=True)[0]
-        mask = torch.ones(len(t_tensor), dtype=bool)
-        mask[low_indices[::3]] = False
+        # low_indices = (t_tensor < 0.1).nonzero(as_tuple=True)[0]
+        # mask = torch.ones(len(t_tensosr), dtype=bool)
+        # mask[low_indices[::3]] = False
 
-        x_tensor = x_tensor[mask]
-        c_tensor = c_tensor[mask]
-        t_tensor = t_tensor[mask]
-        print("mask_image:", x_tensor.shape)
-        print("mask_dir:", c_tensor.shape)
-        print("mask_vel:", t_tensor.shape)
+        # x_tensor = x_tensor[mask]
+        # c_tensor = c_tensor[mask]
+        # t_tensor = t_tensor[mask]
+        # print("mask_image:", x_tensor.shape)
+        # print("mask_dir:", c_tensor.shape)
+        # print("mask_vel:", t_tensor.shape)
         # dataset = TensorDataset(filtered_x_tensor, filtered_c_tensor, filtered_t_tensor)
         dataset = TensorDataset(x_tensor, c_tensor, t_tensor)
         return dataset
@@ -195,7 +196,8 @@ class deep_learning:
         for epoch in range(EPOCH):
             self.loss_all = 0.0
             count = 0
-            for batch_idx, (x_tensor, c_tensor, t_tensor) in enumerate(tqdm(train_dataset)):
+            # for batch_idx, (x_tensor, c_tensor, t_tensor) in enumerate(tqdm(train_dataset)):
+            for x_tensor, c_tensor, t_tensor in tqdm(train_dataset):
                 x_tensor = x_tensor.to(self.device, non_blocking=True)
                 c_tensor = c_tensor.to(self.device, non_blocking=True)
                 t_tensor = t_tensor.to(self.device, non_blocking=True)
